@@ -26,11 +26,18 @@
   export let open = false;
   /** Pre-tax total from the job's line items, in dollars. */
   export let defaultSubtotal = 0;
+  /**
+   * Selling a gift card instead of taking payment for a job:
+   * { card, amountCents, holderName }. The money goes to Gift Card Liability
+   * in QuickBooks, carries no HST, and the card is loaded once it's paid.
+   */
+  export let giftCardSale = null;
 
   const dispatch = createEventDispatcher();
   const HST = 0.13;
+  $: selling = !!giftCardSale;
 
-  let method = 'card';            // card | phone | link | cash | cheque
+  let method = 'card';            // card | phone | link | cash | cheque | giftcard
   let subtotalStr = '';
   let totalStr = '';
   let totalEdited = false;        // once staff types a total, stop deriving it
@@ -81,8 +88,14 @@
   function money(c) { return `$${fromCents(c)}`; }
 
   onMount(async () => {
-    subtotalStr = defaultSubtotal ? Number(defaultSubtotal).toFixed(2) : '';
-    loadInvoice();
+    if (giftCardSale) {
+      // No subtotal or HST on a gift card: the total is what goes on the card.
+      totalStr = fromCents(giftCardSale.amountCents || 0);
+      totalEdited = true;
+    } else {
+      subtotalStr = defaultSubtotal ? Number(defaultSubtotal).toFixed(2) : '';
+      loadInvoice();
+    }
     if (isNative()) {
       await initTerminal();
       if ($pos.initialized && $pos.status !== 'connected') reconnect();
@@ -293,12 +306,18 @@
     busy = true; errorMsg = ''; printMsg = ''; stage = 'running';
     try {
       stageLabel = 'Starting the sale...';
-      const intent = await api.terminalPaymentIntent({
-        jobId: project?.id,
-        amountCents: totalCents,
-        ...(splitValid ? { subtotalCents, taxCents } : {}),
-        description: project?.project_name || '',
-      });
+      const intent = await api.terminalPaymentIntent(selling
+        ? {
+            giftCardId: giftCardSale.card.id,
+            amountCents: totalCents,
+            description: `Gift card ${giftCardSale.card.code_display}`,
+          }
+        : {
+            jobId: project?.id,
+            amountCents: totalCents,
+            ...(splitValid ? { subtotalCents, taxCents } : {}),
+            description: project?.project_name || '',
+          });
       lastPaymentIntentId = intent.paymentIntentId;
 
       await collectOnReader({
@@ -397,16 +416,27 @@
     offlineKey = offlineKey || newKey();
     let row;
     try {
-      row = await api.terminalOfflinePayment({
-        clientKey:     offlineKey,
-        method,
-        jobId:         project?.id ?? null,
-        amountCents:   totalCents,
-        subtotalCents: splitValid ? subtotalCents : null,
-        taxCents:      splitValid ? taxCents : null,
-        reference:     method === 'cheque' ? chequeNo.trim() || null : null,
-        description:   project?.project_name || '',
-      });
+      row = await api.terminalOfflinePayment(selling
+        ? {
+            clientKey:    offlineKey,
+            method,
+            sellGiftCard: true,
+            giftCardId:   giftCardSale.card.id,
+            holderName:   giftCardSale.holderName || null,
+            amountCents:  totalCents,
+            reference:    method === 'cheque' ? chequeNo.trim() || null : null,
+            description:  `Gift card ${giftCardSale.card.code_display}`,
+          }
+        : {
+            clientKey:     offlineKey,
+            method,
+            jobId:         project?.id ?? null,
+            amountCents:   totalCents,
+            subtotalCents: splitValid ? subtotalCents : null,
+            taxCents:      splitValid ? taxCents : null,
+            reference:     method === 'cheque' ? chequeNo.trim() || null : null,
+            description:   project?.project_name || '',
+          });
     } catch (e) {
       // Nothing recorded (or we can't tell) — stay on the entry screen. The
       // key is kept, so pressing the button again cannot record it twice.
@@ -417,27 +447,116 @@
     offlineKey = null;
     result = { ...row, offline: true };
     stage = 'done';
+    if (selling) dispatch('paid', { payment: result });
     await printOffline();
     busy = false;
   }
 
   async function printOffline() {
+    const gcLabel = result.gift_card_code ? fmtCode(result.gift_card_code) : '';
+    const desc = selling ? `Gift card ${gcLabel}` : (project?.project_name || '');
     try {
       await printCashReceipt({
         amount_cents: result.amount_cents,
-        subtotal_cents: result.subtotal_cents,
-        tax_cents: result.tax_cents,
-        project_id: project?.id, client_name: project?.client_name,
-        description: project?.project_name || '',
+        // A gift card sale has no HST line on the receipt.
+        subtotal_cents: selling ? null : result.subtotal_cents,
+        tax_cents: selling ? null : result.tax_cents,
+        project_id: selling ? null : project?.id,
+        client_name: selling ? null : project?.client_name,
+        description: desc,
       }, {
         tenderedCents: result.method === 'cash' && tenderedCents > 0 ? tenderedCents : null,
-        method: result.method === 'cheque' ? 'CHEQUE' : 'CASH',
-        jobDescription: project?.project_name || '',
+        // Only 'CASH' opens the drawer.
+        method: result.method === 'gift_card'
+          ? `GIFT CARD ${gcLabel}`.trim()
+          : result.method === 'cheque' ? 'CHEQUE' : 'CASH',
+        jobDescription: desc,
       });
       printMsg = result.method === 'cash' ? 'Receipt printed, drawer opened' : 'Receipt printed';
     } catch (e) {
       printMsg = `Receipt didn't print: ${e.message || e}`;
     }
+  }
+
+  // ─── Gift card (paying for a job with one) ─────────────────────────────────
+  // Tap the card (the reader types its chip ID and Enter) or type the printed
+  // code. The card covers up to its balance; anything over is taken next by
+  // another method. Recorded like cash - one counter_offline_payments row -
+  // and the balance comes off in the same database transaction.
+  let gcScan = '';
+  let gcCard = null;
+  let gcMsg = '';
+  let gcEl;
+  let gcPaidCents = 0;     // what the last gift card payment covered
+  let gcJobTotalCents = 0; // the total it was taken against, for the remainder
+
+  const fmtCode = (c) => {
+    const s = String(c || '').replace(/-/g, '');
+    return s.length === 8 ? `${s.slice(0, 4)}-${s.slice(4)}` : s;
+  };
+  $: gcUseCents = gcCard ? Math.min(totalCents, gcCard.balance) : 0;
+
+  async function pickGiftCard() {
+    method = 'giftcard';
+    await tick();
+    gcEl?.focus();
+  }
+
+  async function lookupGiftCard() {
+    const q = gcScan.trim();
+    gcScan = '';
+    if (!q) return;
+    gcMsg = ''; gcCard = null; errorMsg = '';
+    try {
+      const out = await api.giftCardLookup(q);
+      const c = out.card;
+      if (c.kind !== 'gift') gcMsg = 'That is a loyalty card, not a gift card.';
+      else if (c.status === 'void') gcMsg = `Card ${c.code_display} is void.`;
+      else if (c.status === 'blank' || c.balance <= 0) gcMsg = `Card ${c.code_display} has nothing on it.`;
+      else gcCard = c;
+    } catch (e) {
+      gcMsg = e.data?.reason === 'unknown_chip'
+        ? 'That card isn\'t set up yet. Try typing the code printed on it.'
+        : (e.message || String(e));
+    }
+    await tick();
+    if (!gcCard) gcEl?.focus();
+  }
+
+  async function payByGiftCard() {
+    if (!gcCard || gcUseCents <= 0) return;
+    busy = true; printMsg = ''; errorMsg = '';
+    offlineKey = offlineKey || newKey();
+    const whole = gcUseCents === totalCents;
+    let row;
+    try {
+      row = await api.terminalOfflinePayment({
+        clientKey:     offlineKey,
+        method:        'gift_card',
+        giftCardId:    gcCard.id,
+        jobId:         project?.id ?? null,
+        amountCents:   gcUseCents,
+        // The subtotal/HST split only belongs to a payment of the whole total.
+        subtotalCents: whole && splitValid ? subtotalCents : null,
+        taxCents:      whole && splitValid ? taxCents : null,
+        description:   project?.project_name || '',
+      });
+    } catch (e) {
+      errorMsg = e.data?.balance != null
+        ? `Only $${fromCents(e.data.balance)} on the card now. Tap it again.`
+        : `Couldn't use the gift card: ${e.message || e}. Press the button again to retry.`;
+      if (e.data?.balance != null) { gcCard = null; offlineKey = null; }
+      busy = false;
+      return;
+    }
+    offlineKey = null;
+    gcPaidCents = row.amount_cents;
+    gcJobTotalCents = totalCents;
+    result = { ...row, offline: true };
+    stage = 'done';
+    dispatch('paid', { payment: result });
+    await printOffline();
+    busy = false;
   }
 
   async function resyncOffline() {
@@ -453,10 +572,18 @@
   }
 
   function resetForAnother() {
+    // After a gift card covered part of the bill, the next payment is the rest.
+    const remainder = result?.method === 'gift_card' ? gcJobTotalCents - gcPaidCents : 0;
     stage = 'entry'; result = null; errorMsg = ''; printMsg = '';
     lastPaymentIntentId = null; totalEdited = false; tenderedStr = '';
     offlineKey = null; chequeNo = '';
     linkResult = null; copied = false;
+    gcCard = null; gcScan = ''; gcMsg = ''; gcPaidCents = 0; gcJobTotalCents = 0;
+    if (remainder > 0) {
+      totalStr = fromCents(remainder);
+      totalEdited = true;
+      method = 'card';
+    }
   }
 
   $: batteryPct = $pos.batteryLevel == null ? null : Math.round($pos.batteryLevel * 100);
@@ -466,7 +593,7 @@
 <div class="modal-backdrop" on:click|self={close} role="presentation">
   <div class="modal-panel">
     <div class="modal-head">
-      <h2>Take Payment</h2>
+      <h2>{selling ? 'Sell gift card' : 'Take Payment'}</h2>
       <div class="head-right">
         {#if wifiReaderChosen}
           <span class="reader-label">WiFi reader</span>
@@ -516,7 +643,23 @@
     {/if}
 
     <div class="modal-body">
-      {#if stage === 'entry' || stage === 'running'}
+      {#if (stage === 'entry' || stage === 'running') && selling}
+        <div class="amount-block">
+          <div class="inv-note">
+            Gift card <strong>{giftCardSale.card.code_display}</strong>
+            {#if giftCardSale.card.balance > 0} — has {money(giftCardSale.card.balance)} on it now{/if}
+          </div>
+          <label class="fld total-fld">
+            <span>Amount to put on the card</span>
+            <input class="num big" type="text" inputmode="decimal" bind:value={totalStr}
+                   disabled={busy} on:input={() => { totalEdited = true; }} />
+          </label>
+          <p class="hint">
+            No HST on a gift card — tax is charged when it's spent. The card is loaded
+            as soon as the payment goes through.
+          </p>
+        </div>
+      {:else if stage === 'entry' || stage === 'running'}
         <div class="amount-block">
           <label class="fld">
             <span>Subtotal</span>
@@ -567,19 +710,54 @@
             For a deposit or part payment, just type the amount you want to take.
           </p>
         </div>
+      {/if}
 
+      {#if stage === 'entry' || stage === 'running'}
         <div class="methods">
           <button class="method" class:sel={method === 'card'} disabled={busy || !!phoneIntent}
                   on:click={() => (method = 'card')}>Card / Debit</button>
-          <button class="method" class:sel={method === 'phone'} disabled={busy || !!phoneIntent}
-                  on:click={() => (method = 'phone')}>Card by phone</button>
-          <button class="method" class:sel={method === 'link'} disabled={busy || !!phoneIntent}
-                  on:click={() => (method = 'link')}>Pay link</button>
+          {#if !selling}
+            <button class="method" class:sel={method === 'phone'} disabled={busy || !!phoneIntent}
+                    on:click={() => (method = 'phone')}>Card by phone</button>
+            <button class="method" class:sel={method === 'link'} disabled={busy || !!phoneIntent}
+                    on:click={() => (method = 'link')}>Pay link</button>
+          {/if}
           <button class="method" class:sel={method === 'cash'} disabled={busy || !!phoneIntent}
                   on:click={() => (method = 'cash')}>Cash</button>
           <button class="method" class:sel={method === 'cheque'} disabled={busy || !!phoneIntent}
                   on:click={() => (method = 'cheque')}>Cheque</button>
+          {#if !selling}
+            <button class="method" class:sel={method === 'giftcard'} disabled={busy || !!phoneIntent}
+                    on:click={pickGiftCard}>Gift card</button>
+          {/if}
         </div>
+
+        {#if method === 'giftcard'}
+          {#if !gcCard}
+            <form on:submit|preventDefault={lookupGiftCard}>
+              <label class="fld">
+                <span>Tap the gift card on the reader, or type the code printed on it</span>
+                <input class="num" bind:this={gcEl} bind:value={gcScan} autocomplete="off"
+                       placeholder="Tap card or type 7K3M-9QXP" disabled={busy} />
+              </label>
+            </form>
+            {#if gcMsg}<p class="hint warn-text">{gcMsg}</p>{/if}
+          {:else}
+            <div class="inv-note">
+              Gift card <strong>{gcCard.code_display}</strong> has <strong>{money(gcCard.balance)}</strong> on it.
+              <button class="link-btn" type="button" on:click={() => { gcCard = null; pickGiftCard(); }}
+                      disabled={busy}>Different card</button>
+            </div>
+            {#if gcUseCents < totalCents}
+              <p class="hint">
+                The card covers {money(gcUseCents)}. Take the other
+                <strong>{money(totalCents - gcUseCents)}</strong> next with another method.
+              </p>
+            {:else}
+              <p class="hint">{money(gcCard.balance - gcUseCents)} will be left on the card.</p>
+            {/if}
+          {/if}
+        {/if}
 
         {#if method === 'cash'}
           <label class="fld">
@@ -673,8 +851,24 @@
         <div class="result good">
           <div class="result-head">
             {money(result?.amount_cents ?? totalCents)}
-            {result?.offline ? (result.method === 'cheque' ? 'cheque recorded' : 'cash recorded') : 'approved'}
+            {result?.offline
+              ? ({ cheque: 'cheque recorded', cash: 'cash recorded', gift_card: 'paid by gift card' }[result.method] || 'recorded')
+              : 'approved'}
           </div>
+          {#if result?.method === 'gift_card' && result.gift_card_balance != null}
+            <p>{money(result.gift_card_balance)} left on card {fmtCode(result.gift_card_code)}.</p>
+            {#if gcJobTotalCents > gcPaidCents}
+              <p class="warn-text"><strong>{money(gcJobTotalCents - gcPaidCents)} still to pay.</strong>
+                Press Another payment to take it.</p>
+            {/if}
+          {/if}
+          {#if selling}
+            <p>
+              {result?.offline
+                ? `Card ${giftCardSale.card.code_display} loaded.`
+                : `Card ${giftCardSale.card.code_display} is loaded as soon as the payment settles (a few seconds).`}
+            </p>
+          {/if}
           {#if result?.card_brand || result?.payment_method_type}
             <p>
               {result.payment_method_type === 'interac_present' ? 'Interac debit' : (result.card_brand || 'Card')}
@@ -686,8 +880,15 @@
           {#if result?.offline}
             {#if result.qbo_synced_at}
               <p class="hint">
-                Posted to QuickBooks{result.qbo_doc_type === 'Payment' ? ' against the invoice' : ''},
-                in Undeposited Funds.
+                {#if result.purpose === 'gift_card_sale'}
+                  Posted to QuickBooks: Undeposited Funds, held in Gift Card Liability.
+                {:else if result.method === 'gift_card'}
+                  Posted to QuickBooks{result.qbo_doc_type === 'Payment' ? ' against the invoice' : ''},
+                  taken out of Gift Card Liability.
+                {:else}
+                  Posted to QuickBooks{result.qbo_doc_type === 'Payment' ? ' against the invoice' : ''},
+                  in Undeposited Funds.
+                {/if}
               </p>
             {:else}
               <p class="hint warn-text">
@@ -742,6 +943,11 @@
           <button class="btn btn-primary big-btn" on:click={makeLink}
                   disabled={!valid || busy || (priorPaid.length && !paidAckd)}>
             {busy ? 'Making link…' : (cnpEmail.trim() ? `Email pay link · ${money(totalCents)}` : `Make pay link · ${money(totalCents)}`)}
+          </button>
+        {:else if method === 'giftcard'}
+          <button class="btn btn-primary big-btn" on:click={payByGiftCard}
+                  disabled={!valid || busy || !gcCard || gcUseCents <= 0 || (priorPaid.length && !paidAckd)}>
+            {gcCard ? `Use gift card · ${money(gcUseCents)}` : 'Tap the gift card'}
           </button>
         {:else}
           <button class="btn btn-primary big-btn" on:click={payByCashOrCheque}
@@ -870,6 +1076,10 @@
   }
   .inv-note.paid { background: #fef3c7; color: #92400e; }
   .warn-text { color: var(--amber); }
+  .link-btn {
+    background: none; border: none; padding: 0 0 0 8px; cursor: pointer;
+    color: inherit; text-decoration: underline; font: inherit;
+  }
 
   .modal-foot {
     display: flex; align-items: center; gap: 10px;

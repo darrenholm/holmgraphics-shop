@@ -7,20 +7,24 @@
   it is looked up — a chip ID or the 8-character code printed on the card.
 
   Counter flow:
-    Sell a gift card  : ring it up on the Counter POS as usual, then tap the
-                        card here and Issue the value.
-    Spend a gift card : tap it here, Redeem the amount, then take any
-                        remainder through the till.
+    Sell a gift card  : tap it here, "Sell / add value", take the money in the
+                        Take Payment window (card, cash or cheque). QuickBooks
+                        books it to Gift Card Liability, no HST.
+    Donated card      : tick Donated instead - QuickBooks books it as a
+                        donation expense.
+    Spend a gift card : on the JOB, Take Payment → Gift card. QuickBooks takes
+                        it off the job's invoice and out of the liability.
+    Loyalty points    : added and redeemed here; never go to QuickBooks.
 
-  These are not payment cards: nothing here touches Stripe.
-  Backend: routes/gift-cards.js. Amounts go to the API as integers — cents
-  for gift cards, points for loyalty cards.
+  Backend: routes/gift-cards.js, routes/terminal.js. Amounts go to the API as
+  integers — cents for gift cards, points for loyalty cards.
 -->
 <script>
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { api } from '$lib/api/client.js';
   import { isStaff, isAdmin } from '$lib/stores/auth.js';
+  import TakePaymentModal from '$lib/components/TakePaymentModal.svelte';
 
   // ─── Scan / lookup ─────────────────────────────────────────────────────────
   let scanEl;
@@ -35,14 +39,17 @@
 
   // ─── Forms ────────────────────────────────────────────────────────────────
   let redeemAmt = '', redeemJob = '', redeemNote = '';
-  let addAmt = '', addHolder = '', addJob = '', addNote = '';
+  let addAmt = '', addHolder = '', addJob = '', addNote = '', addDonated = false;
+
+  // Selling a gift card goes through the Take Payment window.
+  let sale = null;            // { card, amountCents, holderName } while it's open
   let linking = false, linkEl, linkInput = '';
   let voidOpen = false, voidNote = '';
   let adjustAmt = '', adjustNote = '';
 
   // New card on the spot (for an unlinked chip, or no chip at all)
   let newOpen = false;
-  let newKind = 'gift', newAmt = '', newHolder = '', newNote = '', newRfid = '';
+  let newKind = 'gift', newAmt = '', newHolder = '', newNote = '', newRfid = '', newDonated = false;
   // Link an unknown chip to a card that was printed from a batch
   let linkCode = '';
 
@@ -86,7 +93,7 @@
   // ─── Actions ──────────────────────────────────────────────────────────────
   function clearForms() {
     redeemAmt = redeemJob = redeemNote = '';
-    addAmt = addHolder = addJob = addNote = '';
+    addAmt = addHolder = addJob = addNote = ''; addDonated = false;
     linking = false; linkInput = '';
     voidOpen = false; voidNote = '';
     adjustAmt = adjustNote = '';
@@ -162,9 +169,50 @@
     if (n === null || n < 0 || (n === 0 && !zeroOk)) {
       error = `Enter the amount to put on the card (${unitWord(card.kind)}).`; return;
     }
+    // A gift card that's being paid for: take the money first. The card is
+    // loaded by the payment itself, so QuickBooks and the balance can't differ.
+    if (card.kind === 'gift' && !addDonated) {
+      error = '';
+      sale = { card, amountCents: n, holderName: addHolder.trim() || null };
+      return;
+    }
     run(() => api.giftCardIssue(card.id, {
       amount: n, holder_name: addHolder, project_id: jobId(addJob), note: addNote,
-    }), (out) => `${first ? 'Issued' : 'Added'} ${fmt(out.card.kind, n)}. Card now has ${fmt(out.card.kind, out.card.balance)}.`);
+      donated: card.kind === 'gift',
+    }), (out) => `${first ? 'Issued' : 'Added'} ${fmt(out.card.kind, n)}`
+      + (card.kind === 'gift' ? ' as a donation' : '')
+      + `. Card now has ${fmt(out.card.kind, out.card.balance)}.`);
+  }
+
+  // The Take Payment window closed. A card payment loads the card a few
+  // seconds later (when Stripe confirms), so look again after a moment.
+  async function saleClosed() {
+    const id = sale?.card?.id;
+    sale = null;
+    if (!id) return;
+    try { show(await api.giftCard(id)); } catch { /* shows on next lookup */ }
+    setTimeout(async () => {
+      if (card?.id !== id) return;
+      try { show(await api.giftCard(id), notice); } catch { /* ignore */ }
+    }, 4000);
+    focusScan();
+  }
+
+  async function retryQbo(t) {
+    run(() => api.giftCardResync(card.id, t.id), 'Sent to QuickBooks again.');
+  }
+
+  function howPaid(t) {
+    if (t.type === 'redeem') return t.project_id ? 'On job' : '';
+    return { cash: 'Cash', cheque: 'Cheque', card: 'Card', donated: 'Donated' }[t.paid_by] || '';
+  }
+  // QuickBooks state of a history line: the payment's, or the donation's own.
+  function qboState(t) {
+    if (card.kind !== 'gift') return '';
+    if (t.qbo_synced_at || t.payment_qbo_synced_at) return 'In QuickBooks';
+    if (t.qbo_error || t.payment_qbo_error) return 'Not in QuickBooks';
+    if (t.paid_by || t.type === 'redeem') return 'Waiting';
+    return '';
   }
 
   async function startLink() {
@@ -193,19 +241,29 @@
     card = null; history = []; error = ''; notice = '';
     newOpen = true;
     newRfid = withChip ? unknownChip : '';
-    newKind = 'gift'; newAmt = ''; newHolder = ''; newNote = '';
+    newKind = 'gift'; newAmt = ''; newHolder = ''; newNote = ''; newDonated = false;
   }
 
-  function createCard() {
+  async function createCard() {
     const n = toUnits(newKind, newAmt);
     const zeroOk = newKind === 'loyalty';
     if (n === null || n < 0 || (n === 0 && !zeroOk)) {
       error = `Enter the starting amount (${unitWord(newKind)}).`; return;
     }
-    run(() => api.giftCardCreate({
+    const sell = newKind === 'gift' && !newDonated;
+    const holder = newHolder.trim();
+    await run(() => api.giftCardCreate({
       kind: newKind, amount: n, rfid: newRfid || undefined, holder_name: newHolder, note: newNote,
-    }), (out) => `New card ${out.card.code_display} issued with ${fmt(out.card.kind, n)}.`
-      + (out.card.rfid_uid ? '' : ' Write or print this code on the card.'));
+      donated: newKind === 'gift' && newDonated,
+    }), (out) => sell
+      ? `New card ${out.card.code_display} made. Take the payment to load it.`
+      : `New card ${out.card.code_display} issued with ${fmt(out.card.kind, n)}`
+        + (newKind === 'gift' ? ' as a donation' : '') + '.'
+        + (out.card.rfid_uid ? '' : ' Write or print this code on the card.'));
+    // Paid gift card: the card exists (blank) - now take the money for it.
+    if (sell && card && card.status === 'blank') {
+      sale = { card, amountCents: n, holderName: holder || null };
+    }
   }
 
   // Unknown chip → the printed code on the same card → link them.
@@ -351,10 +409,18 @@
         </div>
         <div class="row">
           <label class="fld grow">
-            <span>Note (optional, e.g. paid cash / POS receipt #)</span>
+            <span>Note (optional)</span>
             <input bind:value={newNote} />
           </label>
-          <button class="btn" type="submit" disabled={busy}>Issue card</button>
+          {#if newKind === 'gift'}
+            <label class="check">
+              <input type="checkbox" bind:checked={newDonated} />
+              Donated / free (no money taken)
+            </label>
+          {/if}
+          <button class="btn" type="submit" disabled={busy}>
+            {newKind === 'gift' && !newDonated ? 'Make card + take payment' : 'Issue card'}
+          </button>
           <button class="btn btn-ghost" type="button" on:click={() => { newOpen = false; focusScan(); }}>Cancel</button>
         </div>
       </form>
@@ -382,7 +448,15 @@
         </div>
       </div>
 
-      {#if card.status === 'active'}
+      {#if card.status === 'active' && card.kind === 'gift'}
+        <div class="action">
+          <h3>Spend it</h3>
+          <p class="muted">
+            Open the job and press <b>Take Payment</b> → <b>Gift card</b>, then tap this card.
+            That takes it off the job's invoice in QuickBooks too.
+          </p>
+        </div>
+      {:else if card.status === 'active'}
         <form class="action" on:submit|preventDefault={redeem}>
           <h3>Redeem</h3>
           <div class="row">
@@ -400,7 +474,10 @@
 
       {#if card.status !== 'void'}
         <form class="action" on:submit|preventDefault={addValue}>
-          <h3>{card.status === 'blank' ? 'Issue this card' : card.kind === 'loyalty' ? 'Add points' : 'Add value'}</h3>
+          <h3>
+            {#if card.kind === 'loyalty'}{card.status === 'blank' ? 'Issue this card' : 'Add points'}
+            {:else}{card.status === 'blank' ? 'Sell this card' : 'Sell / add value'}{/if}
+          </h3>
           <div class="row">
             <label class="fld">
               <span>{card.kind === 'loyalty' ? 'Points' : 'Amount $'}</span>
@@ -409,10 +486,21 @@
             {#if card.status === 'blank' || !card.holder_name}
               <label class="fld"><span>Name on card</span><input bind:value={addHolder} /></label>
             {/if}
-            <label class="fld"><span>Job # (optional)</span><input bind:value={addJob} inputmode="numeric" /></label>
-            <label class="fld grow"><span>Note (e.g. paid on POS)</span><input bind:value={addNote} /></label>
+            {#if card.kind === 'loyalty' || addDonated}
+              <label class="fld"><span>Job # (optional)</span><input bind:value={addJob} inputmode="numeric" /></label>
+              <label class="fld grow"><span>Note</span><input bind:value={addNote}
+                placeholder={addDonated ? 'e.g. Rodeo raffle prize' : ''} /></label>
+            {/if}
+            {#if card.kind === 'gift'}
+              <label class="check">
+                <input type="checkbox" bind:checked={addDonated} />
+                Donated / free (no money taken)
+              </label>
+            {/if}
             <button class="btn" type="submit" disabled={busy}>
-              {card.status === 'blank' ? 'Issue' : 'Add'}
+              {#if card.kind === 'gift' && !addDonated}Take payment…
+              {:else if card.kind === 'gift'}Issue as donated
+              {:else}{card.status === 'blank' ? 'Issue' : 'Add'}{/if}
             </button>
           </div>
         </form>
@@ -465,7 +553,10 @@
       <h3>History</h3>
       {#if history.length}
         <table class="hist">
-          <thead><tr><th>When</th><th>What</th><th class="num">Amount</th><th class="num">Balance</th><th>Job</th><th>By</th><th>Note</th></tr></thead>
+          <thead><tr>
+            <th>When</th><th>What</th><th class="num">Amount</th><th class="num">Balance</th>
+            <th>How</th><th>Job</th><th>By</th><th>Note</th>{#if card.kind === 'gift'}<th>QuickBooks</th>{/if}
+          </tr></thead>
           <tbody>
             {#each history as t (t.id)}
               <tr>
@@ -473,9 +564,18 @@
                 <td>{TYPE_LABEL[t.type] || t.type}</td>
                 <td class="num" class:neg={t.amount < 0}>{t.amount > 0 ? '+' : ''}{fmt(card.kind, t.amount)}</td>
                 <td class="num">{fmt(card.kind, t.balance_after)}</td>
+                <td>{howPaid(t)}</td>
                 <td>{#if t.project_id}<a href="/jobs/{t.project_id}">{t.project_id}</a>{/if}</td>
                 <td>{t.staff_name || ''}</td>
                 <td>{t.note || ''}</td>
+                {#if card.kind === 'gift'}
+                  <td title={t.qbo_error || t.payment_qbo_error || ''}>
+                    {qboState(t)}
+                    {#if t.paid_by === 'donated' && t.qbo_error}
+                      <button class="btn btn-ghost btn-sm" on:click={() => retryQbo(t)} disabled={busy}>Retry</button>
+                    {/if}
+                  </td>
+                {/if}
               </tr>
             {/each}
           </tbody>
@@ -550,7 +650,12 @@
   </section>
 </div>
 
+{#if sale}
+  <TakePaymentModal project={null} open={true} giftCardSale={sale} on:close={saleClosed} />
+{/if}
+
 <style>
+  .check { display: flex; align-items: center; gap: 6px; font-size: 0.9rem; align-self: flex-end; padding-bottom: 8px; }
   .page { max-width: 1100px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 18px; }
   h1 { font-family: var(--font-display); text-transform: uppercase; letter-spacing: 0.05em; margin: 0; }
   .card {

@@ -952,6 +952,9 @@ changePassword: (current_password, new_password) =>
     request(`/gift-cards/${id}/redeem`, { method: 'POST', body: JSON.stringify(body) }),
   giftCardAdjust: (id, body) =>
     request(`/gift-cards/${id}/adjust`, { method: 'POST', body: JSON.stringify(body) }),
+  // Retry QuickBooks for a donated gift card's history line.
+  giftCardResync: (id, txnId) =>
+    request(`/gift-cards/${id}/transactions/${txnId}/resync`, { method: 'POST' }),
   giftCardVoid: (id, note) =>
     request(`/gift-cards/${id}/void`, { method: 'POST', body: JSON.stringify({ note }) }),
 
