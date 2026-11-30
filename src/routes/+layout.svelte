@@ -138,6 +138,14 @@
           </a>
         </li>
         <li>
+          <!-- Gift & loyalty cards: tap a card on the USB RFID reader (or type
+               its printed code) to issue or redeem value. -->
+          <a href="/gift-cards" class:active={onPage('/gift-cards')}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="13" rx="2"/><path d="M12 8v13"/><path d="M3 12h18"/><path d="M12 8c-1.5-3-5-3.5-5-1.5S9.5 8 12 8c2.5 0 5-.5 5-1.5S13.5 5 12 8Z"/></svg>
+            Gift Cards
+          </a>
+        </li>
+        <li>
           <!-- Rodeo Test Bed: try Holmdale Pro Rodeo gear (bar ticket kiosk,
                and more to come) on the shop network before event day. -->
           <a href="/rodeo" class:active={onPage('/rodeo')}>

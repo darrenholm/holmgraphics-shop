@@ -930,6 +930,31 @@ changePassword: (current_password, new_password) =>
   deleteLedModule: (id) =>
     request(`/led-modules/${id}`, { method: 'DELETE' }),
 
+  // ─── Gift & loyalty cards ──────────────────────────────────────────
+  // Backend: routes/gift-cards.js, schema: migration 092. Amounts are
+  // integers: cents for gift cards, points for loyalty cards. `q` is
+  // whatever the USB RFID reader typed, or the code printed on the card.
+  giftCardLookup: (q) => request(`/gift-cards/lookup?q=${encodeURIComponent(q)}`),
+  giftCards: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/gift-cards${qs ? '?' + qs : ''}`);
+  },
+  giftCard: (id) => request(`/gift-cards/${id}`),
+  giftCardBatch: (body) =>
+    request('/gift-cards/batch', { method: 'POST', body: JSON.stringify(body) }),
+  giftCardCreate: (body) =>
+    request('/gift-cards', { method: 'POST', body: JSON.stringify(body) }),
+  giftCardLink: (id, rfid) =>
+    request(`/gift-cards/${id}/link`, { method: 'POST', body: JSON.stringify({ rfid }) }),
+  giftCardIssue: (id, body) =>
+    request(`/gift-cards/${id}/issue`, { method: 'POST', body: JSON.stringify(body) }),
+  giftCardRedeem: (id, body) =>
+    request(`/gift-cards/${id}/redeem`, { method: 'POST', body: JSON.stringify(body) }),
+  giftCardAdjust: (id, body) =>
+    request(`/gift-cards/${id}/adjust`, { method: 'POST', body: JSON.stringify(body) }),
+  giftCardVoid: (id, note) =>
+    request(`/gift-cards/${id}/void`, { method: 'POST', body: JSON.stringify({ note }) }),
+
   // ─── Counter POS (Stripe Terminal) ─────────────────────────────────
   // Backend: routes/terminal.js, schema: migration 059. Every one of
   // these is staff-only; the tablet holds no Stripe key of its own.
