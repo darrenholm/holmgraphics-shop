@@ -144,6 +144,43 @@ test('plain email: scrapes address + phone and keeps the body as details', () =>
   assert.doesNotMatch(p.details, /^From:/m);
 });
 
+// iPhone mail, body only — no From: header, no labels. (made-up details)
+const IPHONE_EMAIL = `Hi Darren,
+Sam Fielding here, referral from Pat.
+Looking for a price on a 4x8 coroplast sign for the shop.
+Picture attached.
+It will go on the barn by the road
+519-555-0142 is my cellphone
+
+Sam
+Sent from my iPhone`;
+
+test('plain email: name from "<Name> here" intro, phone, no iPhone footer', () => {
+  const p = parseQuoteEmail(IPHONE_EMAIL);
+  assert.equal(p.name, 'Sam Fielding');
+  assert.equal(p.phone, '519-555-0142');
+  assert.doesNotMatch(p.details, /Sent from my iPhone/);
+});
+
+test('plain email: name from the sign-off when there is no intro', () => {
+  assert.equal(parseQuoteEmail(PLAIN_EMAIL).name, 'Bryce');
+  assert.equal(parseQuoteEmail('Need 2 banners.\n\nThanks,\nSue Smith\nSent from my iPhone').name, 'Sue Smith');
+});
+
+test('plain email: name from a From: header with a display name', () => {
+  const p = parseQuoteEmail('From: Sam Fielding <sam@example.com>\n\nNeed a sign.\n\nThanks');
+  assert.equal(p.name, 'Sam Fielding');
+  assert.equal(p.email, 'sam@example.com');
+});
+
+test('plain email: "Thanks" alone is not taken as a name', () => {
+  assert.equal(parseQuoteEmail('Need a sign quote.\n\nThanks').name, '');
+});
+
+test('suggestJobName: skips the greeting and the introduction', () => {
+  assert.equal(suggestJobName(parseQuoteEmail(IPHONE_EMAIL)), 'Looking for a price on a');
+});
+
 test('empty input parses to empty fields instead of throwing', () => {
   const p = parseQuoteEmail('');
   assert.equal(p.name, '');

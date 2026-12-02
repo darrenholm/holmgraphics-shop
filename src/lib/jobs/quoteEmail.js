@@ -54,6 +54,7 @@ const BLOCK_FIELDS = new Set(['details']);
 // signature, the quote-form footer, Outlook's reply separator.
 const FOOTER = [
   /^sent from the/i,
+  /^sent from my\b/i,        // "Sent from my iPhone" phone-mail signature
   /^holm graphics inc/i,
   /^questions\?/i,
   /^--\s*$/,                 // conventional signature separator
@@ -80,6 +81,54 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 // (519) 881-8085, +1 519 881 8085, with an optional extension.
 const PHONE_RE =
   /(?:\+?1[\s.-]?)?\(?\b[2-9]\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b(?:\s*(?:x|ext\.?|extension)\s*\d{1,6})?/i;
+
+// A person's name as typed: 1-3 capitalised words ("Sam", "Sam Fielding",
+// "Mary-Lou O'Neil").
+const NAME_WORD = "[A-Z][A-Za-z'\\-]+";
+const NAME_RE = new RegExp(`${NAME_WORD}(?:\\s+${NAME_WORD}){0,2}`);
+// Words that look like a name on their own line but are sign-offs or greetings.
+const NOT_A_NAME = /^(?:thanks?|thank\s+you|thx|cheers|regards|best(?:\s+regards)?|sincerely|hi|hello|hey|dear|cheers|ok(?:ay)?|yes|no)\b/i;
+
+// Free-form emails have no "Name:" label, so look for the name the way a
+// person writes it. Best guess first:
+//   1. "From: Sam Fielding <sam@...>" header
+//   2. "Sam Fielding here" / "This is Sam Fielding" / "My name is ..." in the body
+//   3. the sign-off line ("Sam") just above "Sent from my iPhone" or the end
+function guessName(lines) {
+  for (const line of lines.slice(0, 12)) {
+    const m = line.trim().match(/^from:\s*"?([^"<@\n]+?)"?\s*(?:<[^>]*>)?\s*$/i);
+    if (m && !/holm graphics/i.test(m[1]) && new RegExp(`^${NAME_RE.source}$`).test(m[1].trim())) {
+      return m[1].trim();
+    }
+  }
+  // Introductions only count near the top — "Pictures here" further down
+  // is not a name.
+  const top = lines.map((l) => l.trim())
+    .filter((t) => t && !HEADER_RE.test(t) && !isFooter(t)).slice(0, 4);
+  const body = top.join('\n');
+  const intro = [
+    new RegExp(`(?:^|[,.!]\\s*)(${NAME_RE.source})\\s+here\\b`, 'm'),
+    new RegExp(`\\b(?:[Mm]y name is|[Tt]his is|[Ii]t'?s)\\s+(${NAME_RE.source})`),
+  ];
+  for (const re of intro) {
+    const m = body.match(re);
+    if (!m) continue;
+    // "Hi Sam Fielding here" → drop the greeting word.
+    const n = m[1].replace(/^(?:hi|hello|hey|dear)\s+/i, '').trim();
+    if (n && !NOT_A_NAME.test(n)) return n;
+  }
+  // Sign-off: last short content line before the footer / end of message.
+  let last = '';
+  for (const line of lines) {
+    const t = line.trim();
+    if (isFooter(t)) { if (last) break; continue; }
+    if (!t || HEADER_RE.test(t)) continue;
+    last = t;
+  }
+  last = last.replace(/^[-–—]\s*/, '').replace(/[.,!]$/, '');
+  if (new RegExp(`^${NAME_RE.source}$`).test(last) && !NOT_A_NAME.test(last)) return last;
+  return '';
+}
 
 function normalize(text) {
   return String(text || '')
@@ -228,6 +277,8 @@ export function parseQuoteEmail(text) {
     out.details = kept.join('\n').trim();
   }
 
+  if (!out.name) out.name = guessName(lines);
+
   out.phone = formatPhone(out.phone);
   out.email = out.email.trim().replace(/^mailto:/i, '');
   return out;
@@ -249,8 +300,17 @@ export function suggestJobName(parsed, maxWords = 6) {
   if (subject) return subject;
   const details = (parsed?.details || '').trim();
   if (details) {
-    const firstSentence = details.split(/[.\n!?]/)[0].trim();
-    const words = firstSentence.split(/\s+/).filter(Boolean).slice(0, maxWords);
+    // Skip greetings ("Hi Darren,") and introductions ("Sam Fielding here,
+    // referral from Pat") — they don't describe the job.
+    const name = (parsed?.name || '').trim().toLowerCase();
+    const sentences = details.split(/[.\n!?]/).map((x) => x.trim()).filter(Boolean);
+    const useful = sentences.find((x) => {
+      const low = x.toLowerCase();
+      if (/^(?:hi|hello|hey|good (?:morning|afternoon|evening)|dear)\b/.test(low)) return false;
+      if (/\b(?:here|my name is|this is)\b/.test(low) && name && low.includes(name.split(/\s+/)[0])) return false;
+      return true;
+    }) || sentences[0];
+    const words = (useful || '').split(/\s+/).filter(Boolean).slice(0, maxWords);
     if (words.length) return words.join(' ');
   }
   return 'Quote request';
