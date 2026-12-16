@@ -24,6 +24,7 @@
     filesBridgeHealth,
     fetchFileBlob,
     listJobSubfolder,
+    unzipJobFile,
     downloadFile as downloadBridgeFile
   } from '$lib/files/filesBridgeClient.js';
 
@@ -247,15 +248,18 @@
   // which is exactly the complaint this is meant to fix — so say so.
   let bridgeStale = false;
   let bridgeCanRename = false;
+  let bridgeCanUnzip = false;
   async function checkBridgeFeatures() {
     try {
       const health = await filesBridgeHealth();
       const features = health?.features || [];
       bridgeStale = !features.includes('job-folder-desc');
       bridgeCanRename = features.includes('job-folder-rename');
+      bridgeCanUnzip = features.includes('job-unzip');
     } catch {
       bridgeStale = false;   // unreachable is reported elsewhere; don't cry wolf
       bridgeCanRename = false;
+      bridgeCanUnzip = false;
     }
   }
 
@@ -500,6 +504,28 @@
   async function downloadBridgeEntry(entry) {
     try { await downloadBridgeFile(entry.path, entry.name); }
     catch (e) { alert('Could not download file: ' + (e.message || e)); }
+  }
+
+  // Unzip a client's .zip into a folder beside it ("Art.zip" -> "Art\"), on
+  // L: through the bridge. Nothing is overwritten and the zip stays put.
+  let unzipping = '';        // path of the zip being unzipped
+  let unzipMsg = '';
+  function isZip(name) { return /\.zip$/i.test(name || ''); }
+  async function unzipEntry(entry) {
+    if (unzipping) return;
+    unzipping = entry.path; unzipMsg = ''; filesError = '';
+    try {
+      const r = await unzipJobFile(clientFolderName, project.id, entry.path);
+      const n = r.extracted?.length || 0, k = r.skipped?.length || 0;
+      unzipMsg = `Unzipped ${n} file${n === 1 ? '' : 's'} into "${r.folder}"` +
+                 (k ? ` (${k} already there, left as they were)` : '') + '.';
+      proofSubFor = '';      // make the proof picker re-read the folders
+      await refreshFiles();
+    } catch (e) {
+      filesError = 'Could not unzip: ' + (e.message || e);
+    } finally {
+      unzipping = '';
+    }
   }
 
   // Build a holm:// URL that the staff machine's protocol handler will turn
@@ -754,17 +780,25 @@
     loadProofSubfolders(filesData);
   }
   async function loadProofSubfolders(data) {
-    const dirs = (data.entries || []).filter(e => e.type === 'dir').slice(0, 12);
+    // Two levels down, so an unzipped package ("Art\Print files\card.pdf")
+    // still shows up. Capped so a huge folder tree can't stall the tab.
+    const queue = (data.entries || []).filter(e => e.type === 'dir').slice(0, 12)
+      .map(d => ({ rel: d.name, depth: 1 }));
     const out = [];
-    for (const d of dirs) {
+    let asked = 0;
+    while (queue.length && asked < 30) {
+      const { rel, depth } = queue.shift();
+      asked++;
       try {
-        const sub = await listJobSubfolder(clientFolderName, project.id, d.name);
-        if (sub?.sub !== d.name) break;          // older bridge ignores ?sub — stop asking
+        const sub = await listJobSubfolder(clientFolderName, project.id, rel);
+        if (sub?.sub !== rel) break;             // older bridge ignores ?sub — stop asking
         for (const e of sub.entries || []) {
-          if (e.type === 'file') out.push({ ...e, folder: d.name });
+          if (e.type === 'file') out.push({ ...e, folder: rel.replace(/\//g, ' › ') });
+          else if (e.type === 'dir' && depth < 2) queue.push({ rel: `${rel}/${e.name}`, depth: depth + 1 });
         }
       } catch { /* unreadable subfolder: skip it */ }
     }
+    if (proofSubFor !== data.jobPath) return;    // a newer load already started
     proofSubEntries = out;
   }
   function byNewest(a, b) { return String(b.mtime || '').localeCompare(String(a.mtime || '')); }
@@ -2927,6 +2961,9 @@ doc.setFontSize(9);
                               <span class="file-name">{sf.name}</span>
                               <span class="file-meta">{formatBytes(sf.size)} · {formatFileDate(sf.mtime)}</span>
                             </a>
+                            {#if bridgeCanUnzip && isZip(sf.name)}
+                              <button class="file-download" on:click={() => unzipEntry(sf)} disabled={!!unzipping} title="Unzip into a folder here (nothing is overwritten)">{unzipping === sf.path ? '…' : '📦'}</button>
+                            {/if}
                             <button class="file-download" on:click={() => downloadBridgeEntry(sf)} title="Download">⬇</button>
                           </li>
                         {/each}
@@ -2938,11 +2975,15 @@ doc.setFontSize(9);
                           <span class="file-name">{entry.name}</span>
                           <span class="file-meta">{formatBytes(entry.size)} · {formatFileDate(entry.mtime)}</span>
                         </a>
+                        {#if bridgeCanUnzip && isZip(entry.name)}
+                          <button class="file-download" on:click={() => unzipEntry(entry)} disabled={!!unzipping} title="Unzip into a folder here (nothing is overwritten)">{unzipping === entry.path ? '…' : '📦'}</button>
+                        {/if}
                         <button class="file-download" on:click={() => downloadBridgeEntry(entry)} title="Download">⬇</button>
                       </li>
                     {/if}
                   {/each}
                 </ul>
+                {#if unzipMsg}<p class="folder-create-hint">{unzipMsg}</p>{/if}
                 <div class="folder-path-row">
                   <a class="folder-path mono" href={holmUrl(filesData.jobPath)} title={`Open in Explorer: ${filesData.jobPath}`}>{filesData.jobPath}</a>
                   <button class="folder-copy" on:click={() => copyFolderPath(filesData.jobPath)} title="Copy folder path (paste into Corel's Save dialog)">{folderPathCopied ? '✓ Copied' : '⧉ Copy'}</button>
