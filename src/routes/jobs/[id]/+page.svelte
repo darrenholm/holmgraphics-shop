@@ -338,7 +338,18 @@
       try {
         const sub = await listJobSubfolder(clientFolderName, project.id, d.name);
         if (sub?.sub !== d.name) break;          // older bridge — stop asking
-        found[d.name] = (sub.entries || []).filter(e => e.type === 'file');
+        const files = (sub.entries || []).filter(e => e.type === 'file');
+        // One more level down (e.g. an unzipped "Art\Print files\card.pdf"),
+        // shown as "Print files › card.pdf" so nothing is hidden.
+        for (const inner of (sub.entries || []).filter(e => e.type === 'dir').slice(0, 8)) {
+          try {
+            const deeper = await listJobSubfolder(clientFolderName, project.id, `${d.name}/${inner.name}`);
+            for (const e of deeper.entries || []) {
+              if (e.type === 'file') files.push({ ...e, label: `${inner.name} › ${e.name}` });
+            }
+          } catch { /* unreadable: skip */ }
+        }
+        found[d.name] = files;
       } catch { /* unreadable subfolder: skip it */ }
     }
     if (data !== filesData) return;              // a newer refresh already ran
@@ -2958,7 +2969,7 @@ doc.setFontSize(9);
                           <li class="file-row sub-file-row">
                             <a class="file-link" href={holmUrl(sf.path)} title={`Open: ${sf.path}`}>
                               <span class="file-icon">{fileIcon(sf.name)}</span>
-                              <span class="file-name">{sf.name}</span>
+                              <span class="file-name">{sf.label || sf.name}</span>
                               <span class="file-meta">{formatBytes(sf.size)} · {formatFileDate(sf.mtime)}</span>
                             </a>
                             {#if bridgeCanUnzip && isZip(sf.name)}
