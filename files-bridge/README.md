@@ -43,7 +43,7 @@ C:\tools\holmgraphics-shop\files-bridge\install-task.ps1 -BridgeDir 'C:\holmgrap
 # from the live folder — git pull if it's a clone, otherwise copy server.js in
 Copy-Item C:\holmgraphics\files-bridge\server.js C:\holmgraphics\files-bridge\server.js.bak -Force
 Copy-Item <updated-repo>\files-bridge\server.js C:\holmgraphics\files-bridge\server.js -Force
-Select-String -Path C:\holmgraphics\files-bridge\server.js -Pattern "job-folder-rename"   # expect a match
+Select-String -Path C:\holmgraphics\files-bridge\server.js -Pattern "job-unzip"   # expect a match
 Stop-ScheduledTask -TaskName 'Holm Files Bridge'
 C:\holmgraphics\files-bridge\install-task.ps1 -StartNow
 ```
@@ -143,6 +143,7 @@ All authenticated endpoints require `Authorization: Bearer <API_KEY>`. Paths are
 | `GET`  | `/file?path=<abs>` | Stream a file the client got from a tree listing. Path must resolve inside one of the configured `FILES_ROOTS`. |
 | `POST` | `/clients/:name/jobs/:jobNo/upload` | Upload a file into the job folder. Query: `subfolder`, `as`, `desc` (names the folder if this upload creates it). |
 | `POST` | `/clients/:name/jobs/:jobNo/rename` | Body `{ desc }`. Renames an existing job folder to `Job<jobNo> - <desc>`. 409 if that name is taken; never moves outside the client folder. |
+| `POST` | `/clients/:name/jobs/:jobNo/unzip` | Body `{ path }` — a `.zip` inside the job folder. Extracts it into a folder beside it named after the zip (a single shared top folder in the zip is dropped). Never overwrites: existing files are left alone and listed in `skipped`. Uses PowerShell/.NET, so Windows only. Needs 1.6.0 (`job-unzip` in `/health`). |
 
 ### Job folder names
 

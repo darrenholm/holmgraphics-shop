@@ -153,6 +153,19 @@ export async function uploadJobFile(clientName, jobNumber, file, options = {}) {
   return data;
 }
 
+// Unzip a .zip that's already in the job folder (any depth) into a folder
+// beside it named after the zip. Never overwrites existing files. Needs
+// bridge 1.6.0+ ('job-unzip' in /health features).
+// Returns: { ok, folder, folderPath, extracted: [relPaths], skipped: [relPaths] }
+export async function unzipJobFile(clientName, jobNumber, zipPath) {
+  const n = encodeURIComponent(clientName);
+  const j = encodeURIComponent(jobNumber);
+  return await call(`/clients/${n}/jobs/${j}/unzip`, {
+    method: 'POST',
+    body: JSON.stringify({ path: zipPath })
+  });
+}
+
 // List every top-level folder under both buckets — for the manual folder
 // picker. Response shape: { folders: [{ bucket, name, mtime }...], count }.
 export async function listAllFolders() {

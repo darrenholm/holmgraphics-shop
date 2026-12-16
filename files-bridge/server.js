@@ -20,6 +20,7 @@ const multer  = require('multer');
 const fs      = require('fs');
 const fsp     = require('fs/promises');
 const path    = require('path');
+const { execFile } = require('child_process');
 
 const PORT            = Number(process.env.PORT || 41961);
 const BIND            = process.env.BIND || '0.0.0.0';
@@ -91,7 +92,7 @@ app.get('/health', (req, res) => {
   res.json({
     ok: true,
     service: 'holmgraphics-files-bridge',
-    version: '1.5.0',
+    version: '1.6.0',
     // Capability list so the shop can tell what the copy running on the
     // bridge machine supports:
     //   job-folder-desc   — /ensure and /upload honour a desc and name new
@@ -102,7 +103,9 @@ app.get('/health', (req, res) => {
     //                       folders can be fixed one at a time.
     //   'job-tree-sub'    — /clients/:name/jobs/:jobNo/tree?sub=<folder> lists a
     //                       subfolder of the job folder (proof picker).
-    features: ['job-folder-desc', 'job-folder-rename', 'job-tree-sub'],
+    //   'job-unzip'       — /clients/:name/jobs/:jobNo/unzip extracts a .zip
+    //                       in the job folder into a folder beside it.
+    features: ['job-folder-desc', 'job-folder-rename', 'job-tree-sub', 'job-unzip'],
     roots
   });
 });
@@ -777,6 +780,154 @@ app.post('/clients/:name/jobs/:jobNo/upload', requireApiKey, upload.single('file
       jobFolder:    job.folder,
       subfolder:    subfolder || null,
     });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ---- API: unzip a .zip that is already in a job folder -----------------
+//
+// POST /clients/:name/jobs/:jobNo/unzip   body: { path: <abs path of the .zip> }
+//
+// Clients send artwork as zips; staff (and Claude, through the browser)
+// can't open them from the shop. This extracts the zip into a folder next
+// to it named after the zip ("Art.zip" -> "Art\"), keeping the zip's own
+// folder structure. When every entry sits under one top folder, that
+// folder is dropped so files don't end up two folders deep.
+//
+// Never overwrites: a file that already exists is left alone and reported
+// in `skipped`, so running it twice is harmless and client originals are
+// never replaced. The zip itself is never moved or deleted.
+//
+// Uses .NET's ZipFile through PowerShell (the bridge only runs on Windows)
+// so no new npm package is needed. Every entry is checked to land inside
+// the destination folder BEFORE anything is written ("zip slip").
+//
+// Response: { ok, folder, folderPath, extracted: [relPaths], skipped: [relPaths] }
+
+const UNZIP_MAX_ENTRIES = 2000;
+const UNZIP_MAX_BYTES   = Number(process.env.UNZIP_MAX_BYTES || 2 * 1024 * 1024 * 1024); // 2 GB uncompressed
+
+const UNZIP_PS = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipPath = $env:HG_ZIP
+$dest    = [System.IO.Path]::GetFullPath($env:HG_DEST)
+if (-not $dest.EndsWith('\\')) { $dest = $dest + '\\' }
+$maxEntries = [int]$env:HG_MAX_ENTRIES
+$maxBytes   = [long]$env:HG_MAX_BYTES
+$zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+try {
+  $files = @($zip.Entries | Where-Object {
+    -not ($_.FullName.EndsWith('/') -or $_.FullName.EndsWith('\\')) -and
+    $_.FullName -notmatch '^__MACOSX[/\\\\]' -and $_.Name -ne '.DS_Store' -and $_.Name -ne 'Thumbs.db'
+  })
+  if ($files.Count -eq 0) { throw 'The zip has no files in it.' }
+  if ($files.Count -gt $maxEntries) { throw "The zip has $($files.Count) files; the limit is $maxEntries." }
+  $total = ($files | Measure-Object -Property Length -Sum).Sum
+  if ($total -gt $maxBytes) { throw "The zip unpacks to $total bytes; the limit is $maxBytes." }
+
+  # Drop a single shared top folder ("Package/a.pdf", "Package/b.pdf" -> "a.pdf", "b.pdf").
+  $names = @($files | ForEach-Object { $_.FullName -replace '\\\\', '/' })
+  $strip = ''
+  $firsts = @($names | ForEach-Object { if ($_.Contains('/')) { $_.Split('/')[0] } else { '' } } | Select-Object -Unique)
+  if ($firsts.Count -eq 1 -and $firsts[0] -ne '') { $strip = $firsts[0] + '/' }
+
+  # Plan and check every target before writing anything.
+  $plan = @()
+  for ($i = 0; $i -lt $files.Count; $i++) {
+    $rel = $names[$i]
+    if ($strip -and $rel.StartsWith($strip)) { $rel = $rel.Substring($strip.Length) }
+    $target = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($dest, ($rel -replace '/', '\\')))
+    if (-not $target.StartsWith($dest, [System.StringComparison]::OrdinalIgnoreCase)) {
+      throw "Unsafe path in zip: $($files[$i].FullName)"
+    }
+    $plan += ,@($files[$i], $target, $rel)
+  }
+
+  $extracted = @(); $skipped = @()
+  foreach ($p in $plan) {
+    if (Test-Path -LiteralPath $p[1]) { $skipped += $p[2]; continue }
+    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($p[1]))
+    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($p[0], $p[1], $false)
+    $extracted += $p[2]
+  }
+  @{ extracted = $extracted; skipped = $skipped } | ConvertTo-Json -Compress -Depth 3
+} finally { $zip.Dispose() }
+`;
+
+function runUnzip(zipAbs, destAbs) {
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', UNZIP_PS],
+      {
+        // Paths go in through the environment, never into the script text,
+        // so a file name can't break out of the command.
+        env: { ...process.env, HG_ZIP: zipAbs, HG_DEST: destAbs,
+               HG_MAX_ENTRIES: String(UNZIP_MAX_ENTRIES), HG_MAX_BYTES: String(UNZIP_MAX_BYTES) },
+        windowsHide: true,
+        timeout: 5 * 60 * 1000,
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const msg = String(stderr || '').split(/\r?\n/).find(l => l.trim()) || err.message;
+          return reject(new Error(msg.trim() || 'unzip failed'));
+        }
+        try {
+          const out = JSON.parse(String(stdout).trim() || '{}');
+          const arr = v => (v == null ? [] : Array.isArray(v) ? v : [v]);
+          resolve({ extracted: arr(out.extracted), skipped: arr(out.skipped) });
+        } catch {
+          reject(new Error('unzip returned unexpected output'));
+        }
+      });
+  });
+}
+
+app.post('/clients/:name/jobs/:jobNo/unzip', requireApiKey, async (req, res) => {
+  const clientName = decodeURIComponent(req.params.name || '');
+  const jobNo      = decodeURIComponent(req.params.jobNo || '');
+  const raw        = typeof req.body?.path === 'string' ? req.body.path : '';
+  if (!clientName) return res.status(400).json({ error: 'client name required' });
+  if (!/^[0-9]+$/.test(String(jobNo))) return res.status(400).json({ error: 'job number must be numeric' });
+  if (!raw) return res.status(400).json({ error: 'path required' });
+  if (process.platform !== 'win32') return res.status(501).json({ error: 'unzip needs the bridge to run on Windows' });
+
+  try {
+    const client = await resolveClientFolder(clientName);
+    if (!client.abs) return res.status(404).json({ error: 'client folder not found' });
+    const job = await resolveJobFolder(client.abs, jobNo);
+    if (!job) return res.status(404).json({ error: 'job folder not found' });
+
+    // The zip must be inside THIS job's folder (any depth), not just
+    // anywhere under the roots.
+    const zipAbs = path.resolve(raw);
+    const rel = path.relative(job.abs, zipAbs);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !isUnderRoot(zipAbs)) {
+      return res.status(403).json({ error: 'zip must be inside the job folder' });
+    }
+    if (path.extname(zipAbs).toLowerCase() !== '.zip') {
+      return res.status(400).json({ error: 'only .zip files can be unzipped' });
+    }
+    let st;
+    try { st = await fsp.stat(zipAbs); } catch { return res.status(404).json({ error: 'zip not found' }); }
+    if (!st.isFile()) return res.status(400).json({ error: 'not a file' });
+
+    // "Art.zip" -> "Art". If a FILE named "Art" is in the way, use "Art (unzipped)".
+    const base = sanitizeFilename(path.basename(zipAbs, path.extname(zipAbs))) || 'Unzipped';
+    let folder = base;
+    let destAbs = path.join(path.dirname(zipAbs), folder);
+    try {
+      if (!(await fsp.stat(destAbs)).isDirectory()) {
+        folder = `${base} (unzipped)`;
+        destAbs = path.join(path.dirname(zipAbs), folder);
+      }
+    } catch { /* doesn't exist yet — fine */ }
+    if (!isUnderRoot(destAbs)) return res.status(400).json({ error: 'resolved path outside allowed roots' });
+
+    const { extracted, skipped } = await runUnzip(zipAbs, destAbs);
+    res.json({ ok: true, folder, folderPath: destAbs, extracted, skipped });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
