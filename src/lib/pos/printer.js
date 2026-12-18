@@ -36,6 +36,15 @@ const DEFAULTS = {
   enabled: true,
 };
 
+// A printer host is an IP or a host name: no spaces. Chrome's address autofill
+// sees "Printer address" on a page and fills in the shop's street address
+// ("43 Eastridge Road"), which then got saved as the printer. Anything with a
+// space in it is not a printer, so fall back to the Epson.
+export function cleanPrinterHost(h) {
+  const v = String(h || '').trim();
+  return /^[A-Za-z0-9.\-:\[\]]+$/.test(v) ? v : DEFAULT_NETWORK_PRINTER;
+}
+
 export function getPrinterConfig() {
   if (typeof localStorage === 'undefined') return { ...DEFAULTS };
   try {
@@ -48,7 +57,9 @@ export function getPrinterConfig() {
       Object.assign(parsed, { v: CONFIG_VERSION, transport: 'network', netHost: parsed.netHost || DEFAULT_NETWORK_PRINTER, width: 42 });
       try { localStorage.setItem(LS_KEY, JSON.stringify(parsed)); } catch { /* private mode */ }
     }
-    return { ...DEFAULTS, ...parsed, shop: { ...DEFAULTS.shop, ...(parsed.shop || {}) } };
+    const cfg = { ...DEFAULTS, ...parsed, shop: { ...DEFAULTS.shop, ...(parsed.shop || {}) } };
+    cfg.netHost = cleanPrinterHost(cfg.netHost);
+    return cfg;
   } catch {
     return { ...DEFAULTS };
   }
@@ -56,6 +67,7 @@ export function getPrinterConfig() {
 
 export function setPrinterConfig(patch) {
   const next = { ...getPrinterConfig(), ...patch, v: CONFIG_VERSION };
+  next.netHost = cleanPrinterHost(next.netHost);
   if (patch?.shop) next.shop = { ...getPrinterConfig().shop, ...patch.shop };
   localStorage.setItem(LS_KEY, JSON.stringify(next));
   return next;

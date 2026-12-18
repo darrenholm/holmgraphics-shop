@@ -249,8 +249,8 @@
     <p class="statline" class:bad={printerState.state === 'bad'} class:good={printerState.state === 'ok'}>{printerState.text}</p>
     <div class="row">
       <label class="fld grow">
-        <span>Network printer address</span>
-        <input type="text" placeholder="10.10.1.19" value={pcfg.netHost}
+        <span>Printer IP</span>
+        <input type="text" name="hg-printer-ip" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="10.10.1.19" value={pcfg.netHost}
                on:change={(e) => savePrinter({ netHost: e.currentTarget.value.trim(), transport: 'network' })} />
       </label>
       <label class="fld">

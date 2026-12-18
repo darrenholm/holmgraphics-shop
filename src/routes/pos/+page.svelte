@@ -530,8 +530,8 @@
 
     <div class="row">
       <label class="fld grow">
-        <span>Printer address</span>
-        <input type="text" placeholder="10.10.1.19" value={cfg.netHost}
+        <span>Printer IP</span>
+        <input type="text" name="hg-printer-ip" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="10.10.1.19" value={cfg.netHost}
                on:change={(e) => saveCfg({ netHost: e.currentTarget.value.trim(), transport: 'network' })} />
       </label>
       <label class="fld">
