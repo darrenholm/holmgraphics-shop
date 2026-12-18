@@ -24,7 +24,7 @@
   let loadError = '';
   let picks = {};            // day pick per day-ticket type
   let units = [];            // [{ key, code, day, seats: [{ kind, name, is19 }] }]
-  let buyer = { name: '', email: '', phone: '' };
+  let buyer = { name: '', postal: '', email: '', phone: '' };
   let gift = false;
   let copies = 1;
   let method = 'card';       // card | cash | cheque
@@ -46,7 +46,9 @@
   $: byCode = Object.fromEntries(types.map((t) => [t.code, t]));
   const priceOf = (t, day) => (t?.validFor === 'day' ? t.dayPrices?.[day] : t?.priceCents);
   $: totalCents = units.reduce((n, u) => n + (priceOf(byCode[u.code], u.day) || 0), 0);
-  $: ready = units.length > 0 && buyer.name.trim() && totalCents > 0 && (method !== 'cheque' || chequeNo.trim());
+  // Postal code on every sale, cash or card: Canadian A1A 1A1 or a US ZIP (same as the website).
+  $: postalOk = /^[A-Z]\d[A-Z]\d[A-Z]\d$|^\d{5}(-?\d{4})?$/.test(buyer.postal.toUpperCase().replace(/\s+/g, ''));
+  $: ready = units.length > 0 && buyer.name.trim() && postalOk && totalCents > 0 && (method !== 'cheque' || chequeNo.trim());
 
   onMount(load);
   onDestroy(() => { if (pending) cancelOnReader(); });
@@ -77,7 +79,7 @@
         code: u.code, day: u.day,
         attendees: u.seats.map((s) => ({ name: s.name.trim(), is19: s.kind === 'adult' && s.is19 })),
       })),
-      buyer: { name: buyer.name.trim(), email: buyer.email.trim(), phone: buyer.phone.trim() },
+      buyer: { name: buyer.name.trim(), postal_code: buyer.postal.trim(), email: buyer.email.trim(), phone: buyer.phone.trim() },
     };
   }
 
@@ -217,7 +219,7 @@
   }
 
   function newSale() {
-    units = []; buyer = { name: '', email: '', phone: '' }; gift = false; copies = 1;
+    units = []; buyer = { name: '', postal: '', email: '', phone: '' }; gift = false; copies = 1;
     method = 'card'; chequeNo = ''; done = null; error = ''; printMsg = ''; stage = 'entry';
   }
 </script>
@@ -302,6 +304,7 @@
 
       <div class="row">
         <label class="fld grow"><span>Buyer name *</span><input type="text" bind:value={buyer.name} disabled={stage !== 'entry'} /></label>
+        <label class="fld"><span>Postal code *</span><input type="text" class="postal" class:bad={buyer.postal.trim() && !postalOk} placeholder="N0G 2V0" maxlength="10" bind:value={buyer.postal} disabled={stage !== 'entry'} /></label>
         <label class="fld grow"><span>Email (sends the tickets)</span><input type="email" bind:value={buyer.email} disabled={stage !== 'entry'} /></label>
         <label class="fld"><span>Phone</span><input type="tel" bind:value={buyer.phone} disabled={stage !== 'entry'} /></label>
       </div>
@@ -368,6 +371,8 @@
   .fld.grow { flex: 1; min-width: 200px; }
   .fld > span { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); }
   .fld input[type='number'] { width: 70px; }
+  .postal { width: 110px; text-transform: uppercase; }
+  .postal.bad { outline: 2px solid var(--red); }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .seg button { padding: 10px 16px; background: transparent; border: 0; cursor: pointer; font-weight: 600; }
   .seg button.on { background: var(--green); color: #fff; }
