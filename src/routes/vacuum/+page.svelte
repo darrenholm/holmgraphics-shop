@@ -72,7 +72,8 @@
   });
 
   $: online   = !!s && s.online;
-  $: caps     = (s && s.capabilities) || { start: false, pause: false, dock: false, suction: [] };
+  $: caps     = (s && s.capabilities) || { start: false, pause: false, dock: false, suction: [], zones: [] };
+  $: zones    = caps.zones || [];
   $: state    = s ? s.state : 'unknown';
   $: moving   = state === 'cleaning' || state === 'going_home';
   $: atBase   = state === 'docked' || state === 'charging';
@@ -119,6 +120,16 @@
     </button>
   </div>
 
+  {#if zones.length}
+    <div class="zones">
+      {#each zones as z}
+        <button class="btn zone" disabled={!canStart || !!busy} on:click={() => act(`zone:${z.key}`, () => api.vacuumZone(z.key))}>
+          {busy === `zone:${z.key}` ? '…' : z.label}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   {#if caps.suction.length}
     <div class="suction">
       <div class="label">Suction</div>
@@ -164,7 +175,9 @@
     border: 2px solid #b8bcc2; background: #e4e6e9; color: #1a1a1a; cursor: pointer;
   }
   .btn.go { background: var(--red); border-color: var(--red-dark); color: #fff; }
+  .btn.zone { background: #1a1a1a; border-color: #1a1a1a; color: #fff; }
   .btn:disabled { opacity: .35; cursor: default; }
+  .zones { display: grid; gap: 12px; margin-top: 12px; }
 
   .suction { margin-top: 22px; }
   .label { font-weight: 600; margin-bottom: 8px; color: var(--text-muted); }

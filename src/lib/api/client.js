@@ -927,6 +927,7 @@ changePassword: (current_password, new_password) =>
   vacuumStart:   () => request('/vacuum/start', { method: 'POST' }),
   vacuumPause:   () => request('/vacuum/pause', { method: 'POST' }),
   vacuumDock:    () => request('/vacuum/dock', { method: 'POST' }),
+  vacuumZone:    (key) => request(`/vacuum/zone/${encodeURIComponent(key)}`, { method: 'POST' }),
   vacuumSuction: (level) =>
     request('/vacuum/suction', { method: 'POST', body: JSON.stringify({ level }) }),
   createLedModule: (mod) =>
