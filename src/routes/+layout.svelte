@@ -168,6 +168,12 @@
           </a>
         </li>
         <li>
+          <a href="/vacuum" class:active={onPage('/vacuum')}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3"/></svg>
+            Robot Vacuum
+          </a>
+        </li>
+        <li>
           <a href="/fleet-admin" class:active={onPage('/fleet-admin') || onPage('/fleet-docs')}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17h4V5H2v12h3"/><path d="M20 17h2v-3.34a4 4 0 0 0-1.17-2.83L19 9h-5"/><path d="M14 17h1"/><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
             Fleet
@@ -297,6 +303,12 @@
              class:active={onPage('/fleet-docs') || onPage('/fleet')}
              title="Fleet" aria-label="Fleet">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 3h15v13H1z"/><path d="M16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+          </a>
+          <!-- Robot vacuum: run from a phone on the shop floor. -->
+          <a href="/vacuum" class="staff-btn-sm"
+             class:active={onPage('/vacuum')}
+             title="Robot Vacuum" aria-label="Robot Vacuum">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3"/></svg>
           </a>
           <!-- LED Modules: the shelf stocktake and labels are done from a
                phone in the storage room, so it needs a way in here too. -->

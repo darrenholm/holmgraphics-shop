@@ -921,6 +921,14 @@ changePassword: (current_password, new_password) =>
     return request(`/led-modules${qs}`);
   },
   getLedModule: (id) => request(`/led-modules/${id}`),
+
+  // Shop robot vacuum (Tuya). Backend: routes/vacuum.js.
+  vacuumStatus:  () => request('/vacuum/status'),
+  vacuumStart:   () => request('/vacuum/start', { method: 'POST' }),
+  vacuumPause:   () => request('/vacuum/pause', { method: 'POST' }),
+  vacuumDock:    () => request('/vacuum/dock', { method: 'POST' }),
+  vacuumSuction: (level) =>
+    request('/vacuum/suction', { method: 'POST', body: JSON.stringify({ level }) }),
   createLedModule: (mod) =>
     request('/led-modules', { method: 'POST', body: JSON.stringify(mod) }),
   updateLedModule: (id, patch) =>
