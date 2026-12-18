@@ -1,8 +1,8 @@
 <!--
   src/routes/rodeo/+page.svelte
 
-  Rodeo Test Bed: a place to try Holmdale Pro Rodeo gear on the shop network
-  before event day.
+  Rodeo: sell Holmdale Pro Rodeo tickets at the counter (TicketSale), and a
+  test bed to try rodeo gear on the shop network before event day.
 
   Bar ticket kiosk: runs ON the counter WisePOS E. The customer picks beer and
   premium quantities on the reader, then gets a payment screen with a
@@ -26,6 +26,7 @@
   import { savedSmartReaderId, listReaders } from '$lib/pos/smartReader.js';
   import { getPrinterConfig, setPrinterConfig, printRawBytes, testPrinter, transportFor } from '$lib/pos/printer.js';
   import { buildTickets, buildCutTest, newSaleId } from '$lib/rodeo/tickets.js';
+  import TicketSale from '$lib/rodeo/TicketSale.svelte';
 
   const LS_KEY = 'hg_rodeo_testbed';
   // What each ticket buys, shown on the reader's keypad screens (Stripe allows 100 characters).
@@ -228,15 +229,19 @@
 
 <svelte:window on:beforeunload={() => { if (running) stop(); }} />
 
-<svelte:head><title>Rodeo Test Bed · Holm Graphics</title></svelte:head>
+<svelte:head><title>Rodeo · Holm Graphics</title></svelte:head>
 
 <div class="page">
-  <h1>Rodeo Test Bed</h1>
-  <p class="hint">Try Holmdale Pro Rodeo equipment here before event day. Nothing on this page takes real money.</p>
+  <h1>Rodeo</h1>
 
   {#if !$isStaff}
     <div class="band warn">Staff only.</div>
   {:else}
+
+  <TicketSale />
+
+  <h2 class="section">Test bed</h2>
+  <p class="hint">Try Holmdale Pro Rodeo equipment here before event day. Nothing below takes real money.</p>
 
   <!-- ─── Printer ──────────────────────────────────────────────── -->
   <section class="card">
@@ -335,6 +340,7 @@
   h1 { font-family: var(--font-display); text-transform: uppercase; letter-spacing: 0.05em; margin: 0; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 18px; box-shadow: var(--shadow); }
   .card h2 { font-family: var(--font-display); font-size: 1.05rem; text-transform: uppercase; letter-spacing: 0.05em; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .section { font-family: var(--font-display); text-transform: uppercase; letter-spacing: 0.05em; margin: 12px 0 0; font-size: 1.2rem; }
   .hint { font-size: 0.85rem; color: var(--text-dim); margin: 0 0 10px; }
   .statline { margin: 0 0 12px; }
   .statline.good { color: var(--green); }

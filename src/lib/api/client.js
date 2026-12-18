@@ -1070,6 +1070,20 @@ changePassword: (current_password, new_password) =>
       body: JSON.stringify({ lineItems, total }),
     }),
 
+  // ─── Rodeo tickets at the counter ──────────────────────────────────
+  // Backend: routes/rodeo-tickets.js. Money to "Due to Holmdale Rodeo",
+  // order made on the rodeo server. cart = { items, buyer } (rodeo shape).
+  rodeoCatalog: () => request('/rodeo-tickets/catalog'),
+  rodeoQuote: (cart) =>
+    request('/rodeo-tickets/quote', { method: 'POST', body: JSON.stringify({ cart }) }),
+  // Returns { id } of the terminal_payments row; then terminalReaderCollect.
+  rodeoCard: (cart, amountCents) =>
+    request('/rodeo-tickets/card', { method: 'POST', body: JSON.stringify({ cart, amountCents }) }),
+  rodeoCash: (body) =>
+    request('/rodeo-tickets/cash', { method: 'POST', body: JSON.stringify(body) }),
+  rodeoIssue: (body) =>
+    request('/rodeo-tickets/issue', { method: 'POST', body: JSON.stringify(body) }),
+
   // Pickup signatures on the WiFi reader's screen. Start one, then poll
   // pickupSignature(id) until status leaves 'pending'.
   pickupSignatures: (projectId) => request(`/pickup-signatures?projectId=${projectId}`),
